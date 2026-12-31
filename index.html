@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chimp Horror</title>
+<style>
+  body{margin:0;background:#17301f;color:#eef3d8;font:18px/1.5 system-ui,sans-serif}
+  main{position:fixed;top:16px;left:16px;max-width:30ch}
+  h1{margin:0;font:700 clamp(3rem,12vw,6rem)/1 Georgia,serif;color:#ffc65c}
+  #start{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;padding:24px;background:radial-gradient(#2c5238,#08130c)}
+  #start[hidden]{display:none}
+  progress{width:min(320px,80vw);height:12px;accent-color:#ffc65c}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="start"><h1>Chimp Horror</h1>
+<p id="status">Loading the forest…</p><progress id="bar" max="5" value="0"></progress>
+<p>Push with your hands to move. Chimp Horrors hunt you outside the golden circle. Climb high to escape them.</p></div>
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+const V = THREE.Vector3;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fd0c4);
+scene.fog = new THREE.Fog(0x9fd0c4, 20, 60);
+const camera = new THREE.PerspectiveCamera(75, innerWidth / innerHeight, 0.05, 100);
+camera.position.y = 1.4;
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.body.append(renderer.domElement, VRButton.createButton(renderer));
+scene.add(new THREE.HemisphereLight(0xffffff, 0x35502c, 2));
+const sun = new THREE.DirectionalLight(0xfff1c9, 1.5);
+sun.position.set(5, 10, 3);
+scene.add(sun);
+
+/* ---------- map: every solid thing is a box or an upright cylinder ---------- */
+const solids = [];
+const mat = c => new THREE.MeshLambertMaterial({ color: c });
+// Textures are painted in code, so there are no image files to upload.
+async function textured(base, marks, w, h, step) {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = base; g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 3500; i++) {
+    g.fillStyle = marks[i % marks.length];
+    g.globalAlpha = 0.25 + Math.random() * 0.6;
+    g.fillRect(Math.random() * 256, Math.random() * 256, w * (0.5 + Math.random()), h * (0.5 + Math.random()));
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  document.getElementById('bar').value = step;
+  await new Promise(r => setTimeout(r, 120));
+  return new THREE.MeshLambertMaterial({ map: t });
+}
+const bark = await textured('#5b3f29', ['#2e1f14', '#8a6644', '#43301f'], 4, 28, 1);
+const leaf = await textured('#2c5a30', ['#173a1c', '#4f8a3c', '#77a64a'], 9, 6, 2);
+const dirt = await textured('#46602f', ['#2f4520', '#6f8f3f', '#6b5536'], 3, 9, 3);
+const wood = await textured('#8d6a42', ['#5e4327', '#b08c5c'], 40, 3, 4);
+
+function box(x, y, z, w, h, d, m) {
+  const geo = new THREE.BoxGeometry(w, h, d), uv = geo.attributes.uv;
+  const faces = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]];
+  for (let i = 0; i < uv.count; i++) {       // keep texture size even on big and small boxes
+    const [fw, fh] = faces[Math.floor(i / 4)];
+    uv.setXY(i, uv.getX(i) * fw / 2, uv.getY(i) * fh / 2);
+  }
+  const mesh = new THREE.Mesh(geo, m);
+  mesh.position.set(x, y, z);
+  scene.add(mesh);
+  solids.push({ box: new THREE.Box3().setFromObject(mesh) });
+}
+function tree(x, z, r, h) {
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 12), bark);
+  trunk.position.set(x, h / 2, z);
+  scene.add(trunk);
+  solids.push({ x, z, r, h });
+  box(x + r + 0.4, h * 0.4, z, 0.9, 0.18, 0.4, bark);   // low branch
+  box(x, h * 0.65, z - r - 0.4, 0.4, 0.18, 0.9, bark);  // high branch
+  const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(1.6, 0), leaf);
+  crown.position.set(x, h + 1.2, z);
+  scene.add(crown);
+  for (const [dx, dy, dz, k] of [[1.1, -0.3, 0.4, 0.7], [-1, -0.1, -0.5, 0.8], [0.1, 0.9, 0, 0.75]]) {
+    const clump = crown.clone();
+    clump.position.add(new V(dx, dy, dz));
+    clump.scale.setScalar(k);
+    scene.add(clump);
+  }
+}
+box(0, -0.5, 0, 40, 1, 40, dirt);
+for (const [x, z, w, d] of [[0,-20,40,1],[0,20,40,1],[-20,0,1,40],[20,0,1,40]]) box(x, 2.5, z, w, 5, d, leaf);
+[[-3,-4,.35,4],[2.5,-6,.45,5],[6,-1,.3,3.5],[-7,1,.5,6],[4,5,.4,4.5],[-4,7,.35,4],
+ [10,-9,.5,6],[-11,-10,.45,5],[12,8,.4,4],[-13,11,.5,6],[0,-13,.6,7],[1,13,.35,4]].forEach(t => tree(...t));
+box(-8, 1.25, -5, 0.4, 2.5, 5, wood);   // practice wall
+box(8, 0.5, 3, 2.5, 1, 2.5, wood);      // jumping block
+box(10.8, 1.1, 0, 2, 2.2, 2, wood);     // taller block
+
+/* ---------- player ---------- */
+const rig = new THREE.Group();
+rig.add(camera);
+scene.add(rig);
+
+const HAND_R = 0.07, HEAD_R = 0.18, BODY_R = 0.2;
+const hands = [0, 1].map(i => {
+  const grip = renderer.xr.getControllerGrip(i);
+  const ctl = renderer.xr.getController(i);
+  rig.add(grip, ctl);
+  const mesh = new THREE.Group();
+  mesh.add(new THREE.Mesh(new THREE.DodecahedronGeometry(HAND_R), bark));
+  for (const x of [-0.045, 0, 0.045]) {
+    const twig = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.13, 6), wood);
+    twig.position.set(x, 0, -0.1);
+    twig.rotation.x = -Math.PI / 2;
+    mesh.add(twig);
+  }
+  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.075, 1, 8), bark);
+  const cuff = new THREE.Mesh(new THREE.IcosahedronGeometry(0.075, 0), leaf);
+  arm.visible = false;
+  scene.add(arm);
+  mesh.add(cuff);
+  cuff.position.z = 0.08;
+  mesh.visible = false;
+  scene.add(mesh);
+  const hand = { grip, mesh, arm, source: null, pos: new V(), anchor: null, normal: new V() };
+  ctl.addEventListener('connected', e => { hand.source = e.data; hand.anchor = null; hand.fresh = true; });
+  ctl.addEventListener('disconnected', () => { hand.source = null; hand.mesh.visible = hand.arm.visible = false; hand.anchor = null; });
+  return hand;
+});
+
+// Push a sphere out of all solids. Moves p and returns the surface normal, or null.
+function pushOut(p, radius) {
+  let hit = null;
+  const c = new V(), n = new V();
+  for (const s of solids) {
+    let inside = false;
+    if (s.box) {
+      s.box.clampPoint(p, c);
+      inside = c.equals(p);
+    } else {
+      const dx = p.x - s.x, dz = p.z - s.z, d = Math.hypot(dx, dz), k = d > s.r ? s.r / d : 1;
+      c.set(s.x + dx * k, THREE.MathUtils.clamp(p.y, 0, s.h), s.z + dz * k);
+      inside = c.equals(p);
+    }
+    let dist;
+    if (!inside) {
+      dist = p.distanceTo(c);
+      if (dist >= radius) continue;
+      n.subVectors(p, c).divideScalar(dist);
+      p.addScaledVector(n, radius - dist);
+    } else if (s.box) {
+      const b = s.box;
+      const exits = [
+        [p.x - b.min.x, -1, 0, 0], [b.max.x - p.x, 1, 0, 0],
+        [p.y - b.min.y, 0, -1, 0], [b.max.y - p.y, 0, 1, 0],
+        [p.z - b.min.z, 0, 0, -1], [b.max.z - p.z, 0, 0, 1]];
+      const e = exits.reduce((a, q) => q[0] < a[0] ? q : a);
+      n.set(e[1], e[2], e[3]);
+      p.addScaledVector(n, e[0] + radius);
+    } else {
+      const d = Math.hypot(p.x - s.x, p.z - s.z) || 0.001;
+      n.set((p.x - s.x) / d, 0, (p.z - s.z) / d);
+      p.addScaledVector(n, s.r - d + radius);
+    }
+    hit = n.clone();
+  }
+  return hit;
+}
+
+const velocity = new V(), history = [];
+let wasAnchored = false, turnReady = true;
+
+const headWorld = () => camera.position.clone().applyQuaternion(rig.quaternion).add(rig.position);
+const handWorld = h => h.grip.position.clone().applyQuaternion(rig.quaternion).add(rig.position);
+
+// Move the whole player in small steps so nothing is passed through.
+function moveBody(delta) {
+  const steps = Math.max(1, Math.ceil(delta.length() / 0.08));
+  const step = delta.clone().divideScalar(steps);
+  for (let i = 0; i < steps; i++) {
+    rig.position.add(step);
+    for (const [drop, radius] of [[0, HEAD_R], [0.45, BODY_R]]) {
+      const p = headWorld();
+      p.y -= drop;
+      const before = p.clone();
+      const n = pushOut(p, radius);
+      if (!n) continue;
+      rig.position.add(p.sub(before));
+      const into = velocity.dot(n);
+      if (into < 0) velocity.addScaledVector(n, -into);
+      if (n.y > 0.7) velocity.multiplyScalar(0.85); // ground friction
+    }
+  }
+}
+
+function updateHand(h) {
+  const target = handWorld(h);
+  if (h.fresh) { h.pos.copy(target); h.fresh = false; return; }
+  if (h.anchor) {
+    const away = target.clone().sub(h.anchor);
+    if (away.dot(h.normal) > 0.02 || away.length() > 0.8) h.anchor = null;
+    else { h.pos.copy(h.anchor); return; }
+  }
+  const from = h.pos.clone();
+  const steps = Math.max(1, Math.ceil(from.distanceTo(target) / 0.05));
+  for (let i = 1; i <= steps; i++) {
+    h.pos.lerpVectors(from, target, i / steps);
+    const n = pushOut(h.pos, HAND_R);
+    // Only grab when the hand is pressing into the surface, not leaving it.
+    if (n && target.clone().sub(h.pos).dot(n) <= 0.02) {
+      h.anchor = h.pos.clone();
+      h.normal.copy(n);
+      h.source?.gamepad?.hapticActuators?.[0]?.pulse(0.4, 30);
+      return;
+    }
+  }
+}
+
+function snapTurn() {
+  const right = hands.find(h => h.source?.handedness === 'right');
+  const x = right?.source.gamepad?.axes[2] ?? 0;
+  if (Math.abs(x) < 0.3) turnReady = true;
+  if (!turnReady || Math.abs(x) < 0.7) return;
+  turnReady = false;
+  const angle = -Math.sign(x) * Math.PI / 6, up = new V(0, 1, 0), head = headWorld();
+  rig.position.sub(head).applyAxisAngle(up, angle).add(head);
+  rig.rotateY(angle);
+  velocity.applyAxisAngle(up, angle);
+  history.length = 0;
+  hands.forEach(h => { h.anchor = null; h.fresh = true; });
+}
+
+function physics(dt) {
+  snapTurn();
+  const active = hands.filter(h => h.source);
+  active.forEach(updateHand);
+  const held = active.filter(h => h.anchor);
+
+  if (held.length) {
+    const delta = new V();
+    held.forEach(h => delta.add(h.anchor.clone().sub(handWorld(h))));
+    delta.divideScalar(held.length);
+    const before = rig.position.clone();
+    velocity.set(0, 0, 0);
+    moveBody(delta);
+    history.push(rig.position.clone().sub(before).divideScalar(dt));
+    if (history.length > 6) history.shift();
+    wasAnchored = true;
+  } else {
+    if (wasAnchored && history.length) {       // the flick: launch with recent speed
+      velocity.set(0, 0, 0);
+      history.forEach(v => velocity.add(v));
+      velocity.multiplyScalar(1.15 / history.length).clampLength(0, 7);
+      history.length = 0;
+      wasAnchored = false;
+    }
+    velocity.y -= 9.8 * dt;
+    velocity.clampLength(0, 12);
+    moveBody(velocity.clone().multiplyScalar(dt));
+  }
+
+  if (rig.position.y < -10) { rig.position.set(0, 0, 0); velocity.set(0, 0, 0); }
+  const head = headWorld();
+  const look = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ');
+  const side = new V(1, 0, 0).applyAxisAngle(new V(0, 1, 0), look.y).applyQuaternion(rig.quaternion);
+  active.forEach(h => {
+    h.mesh.visible = h.arm.visible = true;
+    h.mesh.position.copy(h.pos);
+    h.mesh.quaternion.copy(rig.quaternion).multiply(h.grip.quaternion);
+    const shoulder = head.clone().addScaledVector(side, h.source.handedness === 'left' ? -0.2 : 0.2);
+    shoulder.y -= 0.3;
+    const reach = h.pos.clone().sub(shoulder);
+    h.arm.position.copy(shoulder).addScaledVector(reach, 0.5);
+    h.arm.scale.y = reach.length();
+    h.arm.quaternion.setFromUnitVectors(new V(0, 1, 0), reach.normalize());
+  });
+}
+
+/* ---------- safe zone ---------- */
+const SAFE = 3.5;
+const glow = (opacity) => new THREE.MeshBasicMaterial({ color: 0xffc65c, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false });
+const ring = new THREE.Mesh(new THREE.RingGeometry(SAFE - 0.15, SAFE, 64), glow(0.9));
+ring.rotation.x = -Math.PI / 2; ring.position.y = 0.01;
+const dome = new THREE.Mesh(new THREE.CylinderGeometry(SAFE, SAFE, 1.2, 64, 1, true), glow(0.12));
+dome.position.y = 0.6;
+scene.add(ring, dome);
+
+/* ---------- monsters: Chimp Horror, a knuckle-walking thing from the old mines ---------- */
+const fur = new THREE.MeshLambertMaterial({ map: bark.map, color: 0x55504c });
+const skin = mat(0x8c7a70), rock = mat(0x4b5258), iron = mat(0x2b2b2e);
+const glowEye = new THREE.MeshBasicMaterial({ color: 0xd8ff3a });
+const crystal = new THREE.MeshBasicMaterial({ color: 0x3fd6c4 });
+const tag = document.createElement('canvas');
+tag.width = 256; tag.height = 64;
+const tg = tag.getContext('2d');
+tg.font = 'bold 34px Georgia'; tg.textAlign = 'center'; tg.fillStyle = '#ff5a3c';
+tg.fillText('Chimp Horror', 128, 44);
+const tagMat = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(tag) });
+const ball = (r) => new THREE.SphereGeometry(r, 12, 10);
+
+const monsters = [[-14, -14], [15, -3], [-5, 15]].map(([x, z]) => {
+  const g = new THREE.Group();
+  const part = (geo, m, px, py, pz, parent = g) => { const o = new THREE.Mesh(geo, m); o.position.set(px, py, pz); parent.add(o); return o; };
+  part(ball(0.38), fur, 0, 0.95, 0).scale.set(1.1, 1, 0.9);       // hunched body
+  part(ball(0.24), fur, 0, 1.38, 0.22);                          // head
+  part(ball(0.17), skin, 0, 1.33, 0.37).scale.set(1, 0.9, 0.6);  // face
+  for (const sx of [-1, 1]) {
+    part(ball(0.1), skin, sx * 0.27, 1.42, 0.18).scale.z = 0.4;  // ears
+    part(ball(0.035), glowEye, sx * 0.07, 1.39, 0.47);
+    part(new THREE.ConeGeometry(0.022, 0.09, 5), skin, sx * 0.05, 1.23, 0.46).rotation.x = Math.PI;
+    part(new THREE.CylinderGeometry(0.11, 0.08, 0.5, 7), fur, sx * 0.22, 0.35, -0.15);
+  }
+  for (const [px, py, tilt] of [[-0.2, 1.3, 0.5], [0.05, 1.42, -0.1], [0.24, 1.22, -0.6]])
+    part(new THREE.ConeGeometry(0.08, 0.4, 5), crystal, px, py, -0.25).rotation.set(-0.6, 0, tilt);
+  part(new THREE.TorusGeometry(0.27, 0.025, 6, 20), iron, 0, 1.17, 0.14).rotation.x = 1.2;
+  const legs = [-1, 1].map(sx => {                               // long arms that swing
+    const arm = new THREE.Group();
+    arm.position.set(sx * 0.45, 1.15, 0.05);
+    g.add(arm);
+    part(new THREE.CylinderGeometry(0.13, 0.08, 1, 8), fur, sx * 0.05, -0.5, 0, arm);
+    if (sx < 0) part(new THREE.DodecahedronGeometry(0.23), rock, sx * 0.07, -1, 0, arm);
+    else part(ball(0.13), skin, sx * 0.07, -1.02, 0, arm);
+    return arm;
+  });
+  const label = new THREE.Sprite(tagMat);
+  label.position.y = 1.95; label.scale.set(1.2, 0.3, 1);
+  g.add(label);
+  g.position.set(x, 0, z);
+  scene.add(g);
+  return { g, legs, home: new V(x, 0, z) };
+});
+
+const veil = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 12),
+  new THREE.MeshBasicMaterial({ color: 0x500000, transparent: true, opacity: 0, side: THREE.BackSide, depthTest: false }));
+veil.renderOrder = 10;
+camera.add(veil);
+
+function caught() {
+  rig.position.set(0, 0, 0);
+  const head = headWorld();
+  rig.position.set(-head.x, 0, -head.z);
+  velocity.set(0, 0, 0); history.length = 0; wasAnchored = false;
+  hands.forEach(h => { h.anchor = null; h.fresh = true; h.source?.gamepad?.hapticActuators?.[0]?.pulse(1, 300); });
+  monsters.forEach(m => m.g.position.copy(m.home));
+  veil.material.opacity = 1;
+}
+
+function updateMonsters(dt, time) {
+  const head = headWorld();
+  const hunted = Math.hypot(head.x, head.z) > SAFE;
+  veil.material.opacity = Math.max(0, veil.material.opacity - dt);
+  for (const m of monsters) {
+    const pos = m.g.position, goal = hunted ? head : m.home;
+    const dx = goal.x - pos.x, dz = goal.z - pos.z, d = Math.hypot(dx, dz);
+    if (d > 0.3) {
+      pos.x += dx / d * 1.7 * dt;
+      pos.z += dz / d * 1.7 * dt;
+      m.g.rotation.y = Math.atan2(dx, dz);
+      m.legs.forEach((arm, i) => arm.rotation.x = Math.sin(time * 7 + i * Math.PI) * 0.6);
+    }
+    const probe = new V(pos.x, 0.6, pos.z);
+    pushOut(probe, 0.45);
+    pos.x = probe.x; pos.z = probe.z;
+    const r = Math.hypot(pos.x, pos.z);
+    if (r < SAFE + 0.45) { pos.x *= (SAFE + 0.45) / r; pos.z *= (SAFE + 0.45) / r; }
+    if (hunted && Math.hypot(head.x - pos.x, head.z - pos.z) < 0.7 && head.y < 2.2) { caught(); break; }
+  }
+}
+
+document.getElementById('bar').value = 5;
+document.getElementById('status').textContent = 'Ready. Press Enter VR.';
+renderer.xr.addEventListener('sessionstart', () => document.getElementById('start').hidden = true);
+// The start screen covers the page, so lift the VR button above it.
+document.getElementById('VRButton')?.style.setProperty('z-index', '5');
+
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 1 / 30);
+  if (renderer.xr.isPresenting && dt > 0) { physics(dt); updateMonsters(dt, clock.elapsedTime); }
+  renderer.render(scene, camera);
+});
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
